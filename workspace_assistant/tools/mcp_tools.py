@@ -3,13 +3,17 @@ Part 2: GitHub MCP Integration
 
 Configure McpToolset to connect to the GitHub MCP server.
 
-Required: Direct configuration in Python code
-Optional: File-based configuration from config/mcp_servers.json
+Unlike Part 1 (where tools are Python functions we wrote), here the tools live in
+a SEPARATE process: the GitHub MCP server, launched with `npx`. McpToolset starts
+that server over stdio and auto-imports whatever tools it advertises
+(search_repositories, list_issues, create_issue, ...). That is the whole point of
+MCP: a standard protocol so an agent can borrow tools it didn't author.
 """
 
 import json
 import os
 from pathlib import Path
+
 from dotenv import load_dotenv
 from google.adk.tools.mcp_tool import McpToolset
 from google.adk.tools.mcp_tool.mcp_session_manager import StdioConnectionParams
@@ -17,32 +21,52 @@ from mcp import StdioServerParameters
 
 load_dotenv()
 
-# Path to MCP server configuration (for Option B)
+# Path to MCP server configuration (for the file-based option)
 MCP_CONFIG_PATH = Path(__file__).parent.parent / "config" / "mcp_servers.json"
+
+# The npm package that provides the GitHub MCP server.
+GITHUB_MCP_ARGS = ["-y", "@modelcontextprotocol/server-github"]
+
+
+def _require_token() -> str:
+    """Return the GitHub token from the environment or raise a clear error."""
+    token = os.getenv("GITHUB_PERSONAL_ACCESS_TOKEN")
+    if not token or token.startswith("ghp_your"):
+        raise ValueError(
+            "GITHUB_PERSONAL_ACCESS_TOKEN not set in .env "
+            "(create a classic token with 'repo' + 'write:issues' scopes)."
+        )
+    return token
+
+
+def has_github_token() -> bool:
+    """True if a real GitHub token is configured. Used to decide whether to attach
+    the GitHub toolset, so Part 1 keeps working before Part 2 is set up."""
+    token = os.getenv("GITHUB_PERSONAL_ACCESS_TOKEN")
+    return bool(token) and not token.startswith("ghp_your")
 
 
 # =============================================================================
 # REQUIRED: Direct Configuration
 # =============================================================================
-# TODO: Implement get_github_mcp_toolset()
-# Configure the GitHub MCP server directly in Python code.
-#
-# Example structure:
-#
-# def get_github_mcp_toolset() -> McpToolset:
-#     token = os.getenv("GITHUB_PERSONAL_ACCESS_TOKEN")
-#     if not token:
-#         raise ValueError("GITHUB_PERSONAL_ACCESS_TOKEN not set in .env")
-#
-#     server_params = StdioServerParameters(
-#         command="npx",
-#         args=["-y", "@modelcontextprotocol/server-github"],
-#         env={"GITHUB_PERSONAL_ACCESS_TOKEN": token}
-#     )
-#
-#     return McpToolset(
-#         connection_params=StdioConnectionParams(server_params=server_params)
-#     )
+def get_github_mcp_toolset() -> McpToolset:
+    """Create the GitHub MCP toolset by configuring the server directly in code.
+
+    Returns:
+        An McpToolset that launches `npx @modelcontextprotocol/server-github`
+        with the token in its environment and exposes its tools to the agent.
+    """
+    token = _require_token()
+
+    server_params = StdioServerParameters(
+        command="npx",
+        args=GITHUB_MCP_ARGS,
+        env={"GITHUB_PERSONAL_ACCESS_TOKEN": token},
+    )
+
+    return McpToolset(
+        connection_params=StdioConnectionParams(server_params=server_params)
+    )
 
 
 # =============================================================================
@@ -56,7 +80,7 @@ def load_mcp_config() -> dict:
     with open(MCP_CONFIG_PATH) as f:
         config = json.load(f)
 
-    # Replace environment variable placeholders
+    # Replace environment variable placeholders like "${GITHUB_PERSONAL_ACCESS_TOKEN}"
     github_config = config.get("mcpServers", {}).get("github", {})
     env = github_config.get("env", {})
     for key, value in env.items():
@@ -67,90 +91,32 @@ def load_mcp_config() -> dict:
     return config
 
 
-# TODO: Implement get_github_mcp_toolset_from_config()
-# Load configuration from config/mcp_servers.json
-#
-# Example structure:
-#
-# def get_github_mcp_toolset_from_config() -> McpToolset:
-#     config = load_mcp_config()
-#     github = config["mcpServers"]["github"]
-#
-#     token = github["env"].get("GITHUB_PERSONAL_ACCESS_TOKEN")
-#     if not token:
-#         raise ValueError("GITHUB_PERSONAL_ACCESS_TOKEN not set in .env")
-#
-#     server_params = StdioServerParameters(
-#         command=github["command"],
-#         args=github["args"],
-#         env=github["env"]
-#     )
-#
-#     return McpToolset(
-#         connection_params=StdioConnectionParams(server_params=server_params)
-#     )
+def get_github_mcp_toolset_from_config() -> McpToolset:
+    """Same toolset, but built from config/mcp_servers.json instead of hard-coded
+    values. Shows how MCP servers are usually declared in a shared config file."""
+    config = load_mcp_config()
+    github = config["mcpServers"]["github"]
+
+    token = github["env"].get("GITHUB_PERSONAL_ACCESS_TOKEN")
+    if not token:
+        raise ValueError("GITHUB_PERSONAL_ACCESS_TOKEN not set in .env")
+
+    server_params = StdioServerParameters(
+        command=github["command"],
+        args=github["args"],
+        env=github["env"],
+    )
+
+    return McpToolset(
+        connection_params=StdioConnectionParams(server_params=server_params)
+    )
 
 
 # =============================================================================
-# BONUS (+25 points) - Tool Search Pattern
+# BONUS (+25 points) - Tool Search Pattern (implemented later if we do the bonus)
 # =============================================================================
-# Implement defer_loading to reduce token usage by ~80%
-#
-# Why: GitHub MCP has 15+ tools (~8K tokens). Loading all upfront is wasteful.
-# With defer_loading, tools are discovered on-demand (~1.5K tokens).
-#
-# Points breakdown:
-# - search_github_tools function (10 pts)
-# - defer_loading=True configured (10 pts)
-# - create_agent_with_tool_search works (5 pts)
-#
-# Steps:
-# 1. Create a search_github_tools tool that searches available MCP tools
-# 2. Configure McpToolset with defer_loading=True
-# 3. Keep only 1-2 frequently-used tools always loaded
-#
-# REQUIRED: In your reflection, compare context/token usage:
-# - Run WITHOUT defer_loading, note context size (~8K tokens for 15+ tools)
-# - Run WITH defer_loading, note context size (~1.5K tokens)
-# - Calculate and report the % reduction
-#
-# Example structure:
-#
-# from google.adk.tools import FunctionTool
-#
-# def search_github_tools(query: str) -> dict:
-#     """Search for available GitHub tools by keyword.
-#
-#     Args:
-#         query: Search term (e.g., "issues", "repository", "pull request")
-#
-#     Returns:
-#         dict with matching tool names and descriptions
-#     """
-#     # TODO: Implement tool search logic
-#     pass
-#
-#
-# def get_github_mcp_toolset_deferred() -> McpToolset:
-#     """Create McpToolset with defer_loading for on-demand tool discovery."""
-#     token = os.getenv("GITHUB_PERSONAL_ACCESS_TOKEN")
-#     if not token:
-#         raise ValueError("GITHUB_PERSONAL_ACCESS_TOKEN not set")
-#
-#     server_params = StdioServerParameters(
-#         command="npx",
-#         args=["-y", "@modelcontextprotocol/server-github"],
-#         env={"GITHUB_PERSONAL_ACCESS_TOKEN": token}
-#     )
-#
-#     return McpToolset(
-#         connection_params=StdioConnectionParams(server_params=server_params),
-#         defer_loading=True  # Key: tools loaded on-demand
-#     )
 
 
-mcp_tools = [
-    # Add your McpToolset here after implementing one of the options above
-    # Example: get_github_mcp_toolset()
-    # Example: get_github_mcp_toolset_from_config()
-]
+# Built only when a real token is present, so importing this module during Part 1
+# (no token yet) does not fail. The agent appends these to its tool list.
+mcp_tools = [get_github_mcp_toolset()] if has_github_token() else []
